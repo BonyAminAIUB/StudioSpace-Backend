@@ -4,6 +4,7 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import { MongoClient } from 'mongodb';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { MongoClient, ObjectId } from 'mongodb';
 
 const app = express();
 const PORT = process.env.PORT || 8000;
@@ -124,6 +125,41 @@ app.post('/api/studios', verifyToken, async (req, res) => {
     res.status(201).send(result);
   } catch (error) {
     res.status(500).send({ message: 'Failed to create studio listing.' });
+  }
+});
+
+// ==================== STUDIOS ROUTES (PART 2: DETAILS & MY LISTINGS) ====================
+
+// Get Single Studio Details (/studios/[id])
+app.get('/api/studios/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({ message: 'Invalid studio ID.' });
+    }
+
+    const result = await studioCollection.findOne({ _id: new ObjectId(id) });
+    if (!result) {
+      return res.status(404).send({ message: 'Studio not found.' });
+    }
+
+    res.send(result);
+  } catch (error) {
+    res.status(500).send({ message: 'Failed to fetch studio details.' });
+  }
+});
+
+// Get User-Owned Studio Listings (/my-listings)
+app.get('/api/my-listings/:email', verifyToken, async (req, res) => {
+  try {
+    const { email } = req.params;
+    const result = await studioCollection
+      .find({ ownerEmail: email })
+      .sort({ createdAt: -1 })
+      .toArray();
+    res.send(result);
+  } catch (error) {
+    res.status(500).send({ message: 'Failed to fetch your studio listings.' });
   }
 });
 
