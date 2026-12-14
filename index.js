@@ -163,6 +163,75 @@ app.get('/api/my-listings/:email', verifyToken, async (req, res) => {
   }
 });
 
+// ==================== STUDIOS ROUTES (PART 3: UPDATE & DELETE) ====================
+
+// Update Studio Listing (/studios/edit/[id])
+app.patch('/api/studios/:id', verifyToken, async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({ message: 'Invalid studio ID.' });
+    }
+
+    const {
+      title,
+      category,
+      hourlyRate,
+      securityDeposit,
+      maxCapacity,
+      location,
+      imageUrl,
+      amenities,
+      overview,
+    } = req.body;
+
+    const result = await studioCollection.updateOne(
+      { _id: new ObjectId(id) },
+      {
+        $set: {
+          title,
+          category,
+          hourlyRate: Number(hourlyRate),
+          securityDeposit: Number(securityDeposit),
+          maxCapacity: Number(maxCapacity),
+          location,
+          imageUrl,
+          amenities,
+          overview,
+          updatedAt: new Date(),
+        },
+      }
+    );
+
+    if (result.matchedCount === 0) {
+      return res.status(404).send({ message: 'Studio not found.' });
+    }
+
+    res.send({ message: 'Studio updated successfully.', result });
+  } catch (error) {
+    res.status(500).send({ message: 'Failed to update studio.' });
+  }
+});
+
+// Delete Studio Listing (Protected by HTTPOnly JWT)
+app.delete('/api/studios/:id', verifyToken, async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({ message: 'Invalid studio ID.' });
+    }
+
+    const result = await studioCollection.deleteOne({ _id: new ObjectId(id) });
+    if (result.deletedCount === 0) {
+      return res.status(404).send({ message: 'Studio not found.' });
+    }
+
+    res.send({ message: 'Studio deleted successfully.' });
+  } catch (error) {
+    res.status(500).send({ message: 'Failed to delete studio.' });
+  }
+});
+
 app.get('/', (req, res) => {
   res.send({ message: 'StudioSpace Server is running!' });
 });
