@@ -2,9 +2,8 @@ import 'dotenv/config';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import express from 'express';
-import { MongoClient } from 'mongodb';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { MongoClient, ObjectId } from 'mongodb';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
 
 const app = express();
 const PORT = process.env.PORT || 8000;
@@ -37,6 +36,7 @@ const mongoClient = await connectToMongoDB();
 const db = mongoClient.db('studiospace');
 const studioCollection = db.collection('studios');
 const bookingCollection = db.collection('bookings');
+const wishlistCollection = db.collection('wishlist');
 
 // Challenge 1: JWT Verification Middleware (HTTPOnly Cookies + Bearer fallback)
 const verifyToken = async (req, res, next) => {
@@ -69,9 +69,8 @@ const verifyToken = async (req, res, next) => {
   }
 };
 
-// ==================== STUDIOS ROUTES (PART 1) ====================
+// ==================== STUDIOS ROUTES ====================
 
-// Get All Studios (With optional category & search filter for /studios)
 app.get('/api/studios', async (req, res) => {
   try {
     const { category, search } = req.query;
@@ -94,7 +93,6 @@ app.get('/api/studios', async (req, res) => {
   }
 });
 
-// Get Featured Studios (Top 6 for Home Page)
 app.get('/api/studios/featured', async (req, res) => {
   try {
     const result = await studioCollection
@@ -108,7 +106,6 @@ app.get('/api/studios/featured', async (req, res) => {
   }
 });
 
-// Add New Studio (Protected by HTTPOnly JWT)
 app.post('/api/studios', verifyToken, async (req, res) => {
   try {
     const studioData = {
@@ -128,9 +125,6 @@ app.post('/api/studios', verifyToken, async (req, res) => {
   }
 });
 
-// ==================== STUDIOS ROUTES (PART 2: DETAILS & MY LISTINGS) ====================
-
-// Get Single Studio Details (/studios/[id])
 app.get('/api/studios/:id', async (req, res) => {
   try {
     const { id } = req.params;
@@ -149,7 +143,6 @@ app.get('/api/studios/:id', async (req, res) => {
   }
 });
 
-// Get User-Owned Studio Listings (/my-listings)
 app.get('/api/my-listings/:email', verifyToken, async (req, res) => {
   try {
     const { email } = req.params;
@@ -163,9 +156,6 @@ app.get('/api/my-listings/:email', verifyToken, async (req, res) => {
   }
 });
 
-// ==================== STUDIOS ROUTES (PART 3: UPDATE & DELETE) ====================
-
-// Update Studio Listing (/studios/edit/[id])
 app.patch('/api/studios/:id', verifyToken, async (req, res) => {
   try {
     const { id } = req.params;
@@ -213,7 +203,6 @@ app.patch('/api/studios/:id', verifyToken, async (req, res) => {
   }
 });
 
-// Delete Studio Listing (Protected by HTTPOnly JWT)
 app.delete('/api/studios/:id', verifyToken, async (req, res) => {
   try {
     const { id } = req.params;
@@ -232,9 +221,8 @@ app.delete('/api/studios/:id', verifyToken, async (req, res) => {
   }
 });
 
-// ==================== BOOKINGS ROUTES (PART 1: CREATE + DOUBLE-BOOKING CHECK) ====================
+// ==================== BOOKINGS ROUTES ====================
 
-// Create Studio Booking (Protected + Challenge 2: Double-Booking Prevention)
 app.post('/api/bookings', verifyToken, async (req, res) => {
   try {
     const { studioId, date, startTime, endTime, ...rest } = req.body;
@@ -243,7 +231,6 @@ app.post('/api/bookings', verifyToken, async (req, res) => {
       return res.status(400).send({ message: 'Studio ID, date, start time, and end time are required.' });
     }
 
-    // Challenge 2: Verify time overlap against existing "Confirmed" bookings in MongoDB
     const conflictingBooking = await bookingCollection.findOne({
       studioId,
       date,
@@ -276,6 +263,76 @@ app.post('/api/bookings', verifyToken, async (req, res) => {
     res.status(500).send({ message: 'Failed to save booking.' });
   }
 });
+
+app.get('/api/my-bookings/:email', verifyToken, async (req, res) => {
+  try {
+    const { email } = req.params;
+    const result = await bookingCollection
+      .find({ userEmail: email })
+      .sort({ createdAt: -1 })
+      .toArray();
+    res.send(result);
+  } catch (error) {
+    res.status(500).send({ message: 'Failed to fetch your bookings.' });
+  }
+});
+
+app.patch('/api/bookings/:id/cancel', verifyToken, async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({ message: 'Invalid booking ID.' });
+    }
+
+    const result = await bookingCollection.updateOne(
+      { _id: new ObjectId(id), status: 'Pending' },
+      { $set: { status: 'Cancelled', cancelledAt: new Date() } }
+    );
+
+    if (result.matchedCount === 0) {
+      return res.status(400).send({ message: 'Only pending bookings can be cancelled.' });
+    }
+
+    res.send({ message: 'Booking cancelled successfully.' });
+  } catch (error) {
+    res.status(500).send({ message: 'Failed to cancel booking.' });
+  }
+});
+
+// ==================== WISHLIST ROUTES ====================
+
+app.post('/api/wishlist/toggle', verifyToken, async (req, res) => {
+  try {
+    const { userEmail, studioId } = req.body;
+    if (!userEmail || !studioId) {
+      return res.status(400).send({ message: 'User email and studio ID are required.' });
+    }
+
+    const existing = await wishlistCollection.findOne({ userEmail, studioId });
+
+    if (existing) {
+      await wishlistCollection.deleteOne({ _id: existing._id });
+      return res.send({ saved: false, message: 'Removed from saved studios.' });
+    } else {
+      await wishlistCollection.insertOne({ userEmail, studioId, savedAt: new Date() });
+      return res.status(201).send({ saved: true, message: 'Saved to wishlist.' });
+    }
+  } catch (error) {
+    res.status(500).send({ message: 'Failed to update wishlist.' });
+  }
+});
+
+app.get('/api/wishlist/:email', verifyToken, async (req, res) => {
+  try {
+    const { email } = req.params;
+    const items = await wishlistCollection.find({ userEmail: email }).toArray();
+    res.send(items.map((item) => item.studioId));
+  } catch (error) {
+    res.status(500).send({ message: 'Failed to fetch saved studios.' });
+  }
+});
+
+// ==================== HEALTH CHECK ====================
 
 app.get('/', (req, res) => {
   res.send({ message: 'StudioSpace Server is running!' });
