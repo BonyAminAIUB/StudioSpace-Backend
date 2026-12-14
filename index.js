@@ -68,6 +68,65 @@ const verifyToken = async (req, res, next) => {
   }
 };
 
+// ==================== STUDIOS ROUTES (PART 1) ====================
+
+// Get All Studios (With optional category & search filter for /studios)
+app.get('/api/studios', async (req, res) => {
+  try {
+    const { category, search } = req.query;
+    const query = {};
+
+    if (category && category !== 'All Studios') {
+      query.category = category;
+    }
+    if (search) {
+      query.$or = [
+        { title: { $regex: search, $options: 'i' } },
+        { location: { $regex: search, $options: 'i' } },
+      ];
+    }
+
+    const result = await studioCollection.find(query).toArray();
+    res.send(result);
+  } catch (error) {
+    res.status(500).send({ message: 'Failed to fetch studios.' });
+  }
+});
+
+// Get Featured Studios (Top 6 for Home Page)
+app.get('/api/studios/featured', async (req, res) => {
+  try {
+    const result = await studioCollection
+      .find()
+      .sort({ rating: -1, createdAt: -1 })
+      .limit(6)
+      .toArray();
+    res.send(result);
+  } catch (error) {
+    res.status(500).send({ message: 'Failed to fetch featured studios.' });
+  }
+});
+
+// Add New Studio (Protected by HTTPOnly JWT)
+app.post('/api/studios', verifyToken, async (req, res) => {
+  try {
+    const studioData = {
+      ...req.body,
+      hourlyRate: Number(req.body.hourlyRate),
+      securityDeposit: Number(req.body.securityDeposit),
+      maxCapacity: Number(req.body.maxCapacity),
+      rating: 5.0,
+      reviewsCount: 0,
+      createdAt: new Date(),
+    };
+
+    const result = await studioCollection.insertOne(studioData);
+    res.status(201).send(result);
+  } catch (error) {
+    res.status(500).send({ message: 'Failed to create studio listing.' });
+  }
+});
+
 app.get('/', (req, res) => {
   res.send({ message: 'StudioSpace Server is running!' });
 });
