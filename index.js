@@ -1,30 +1,79 @@
 import 'dotenv/config';
 import cors from 'cors';
-import express from "express";
+import cookieParser from 'cookie-parser';
+import express from 'express';
 import { MongoClient } from 'mongodb';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
 
 const app = express();
-const port = 8000;
+const PORT = process.env.PORT || 8000;
 
+// Middleware (Configured for HTTPOnly Cookies)
+app.use(
+  cors({
+    origin: [process.env.CLIENT_URL || 'http://localhost:3000'],
+    credentials: true,
+  })
+);
+app.use(express.json());
+app.use(cookieParser());
 
 const client = new MongoClient(process.env.MONGODB_URI);
 
 export async function connectToMongoDB() {
-    try {
-        await client.connect();
-        console.log("You successfully connected to MongoDB!");
-        return client;
-    } catch (err) {
-        console.dir(err);
-    }
+  try {
+    await client.connect();
+    console.log('Successfully connected to MongoDB!');
+    return client;
+  } catch (err) {
+    console.error('MongoDB Connection Error:', err);
+  }
 }
-connectToMongoDB();
 
-app.get("/", (req, res) => {
-    res.send("Hello World from PH..");
+const mongoClient = await connectToMongoDB();
+
+// StudioSpace Database & Collections
+const db = mongoClient.db('studiospace');
+const studioCollection = db.collection('studios');
+const bookingCollection = db.collection('bookings');
+
+// Challenge 1: JWT Verification Middleware (HTTPOnly Cookies + Bearer fallback)
+const verifyToken = async (req, res, next) => {
+  try {
+    const cookieToken =
+      req.cookies?.token ||
+      req.cookies?.['better-auth.session_token'] ||
+      req.cookies?.['__Secure-better-auth.session_token'];
+
+    const authHeader = req.headers.authorization;
+    const bearerToken = authHeader?.startsWith('Bearer ')
+      ? authHeader.split(' ')[1]
+      : null;
+
+    const token = cookieToken || bearerToken;
+
+    if (!token) {
+      return res.status(401).send({ message: 'Unauthorized: No token provided.' });
+    }
+
+    const JWKS = createRemoteJWKSet(
+      new URL(`${process.env.CLIENT_URL || 'http://localhost:3000'}/api/auth/jwks`)
+    );
+
+    const { payload } = await jwtVerify(token, JWKS);
+    req.user = payload;
+    next();
+  } catch (error) {
+    return res.status(401).send({ message: 'Unauthorized: Invalid token.' });
+  }
+};
+
+app.get('/', (req, res) => {
+  res.send({ message: 'StudioSpace Server is running!' });
 });
 
-app.listen(port, () => {
-    console.log(`Example app listening on port ${port}`);
+app.listen(PORT, () => {
+  console.log(`StudioSpace Server is running at port ${PORT}`);
 });
 
+export default app;
