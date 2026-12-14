@@ -232,6 +232,51 @@ app.delete('/api/studios/:id', verifyToken, async (req, res) => {
   }
 });
 
+// ==================== BOOKINGS ROUTES (PART 1: CREATE + DOUBLE-BOOKING CHECK) ====================
+
+// Create Studio Booking (Protected + Challenge 2: Double-Booking Prevention)
+app.post('/api/bookings', verifyToken, async (req, res) => {
+  try {
+    const { studioId, date, startTime, endTime, ...rest } = req.body;
+
+    if (!studioId || !date || !startTime || !endTime) {
+      return res.status(400).send({ message: 'Studio ID, date, start time, and end time are required.' });
+    }
+
+    // Challenge 2: Verify time overlap against existing "Confirmed" bookings in MongoDB
+    const conflictingBooking = await bookingCollection.findOne({
+      studioId,
+      date,
+      status: 'Confirmed',
+      $and: [
+        { startTime: { $lt: endTime } },
+        { endTime: { $gt: startTime } },
+      ],
+    });
+
+    if (conflictingBooking) {
+      return res.status(409).send({
+        message: 'Time slot collision! This studio already has a Confirmed booking during these hours.',
+      });
+    }
+
+    const newBooking = {
+      studioId,
+      date,
+      startTime,
+      endTime,
+      ...rest,
+      status: 'Pending',
+      createdAt: new Date(),
+    };
+
+    const result = await bookingCollection.insertOne(newBooking);
+    res.status(201).send(result);
+  } catch (error) {
+    res.status(500).send({ message: 'Failed to save booking.' });
+  }
+});
+
 app.get('/', (req, res) => {
   res.send({ message: 'StudioSpace Server is running!' });
 });
