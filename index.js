@@ -7,18 +7,25 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 
 const app = express();
 const PORT = process.env.PORT || 8000;
+const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:3000';
 
-// Middleware (Configured for HTTPOnly Cookies)
+// Middleware
 app.use(
   cors({
-    origin: [process.env.CLIENT_URL || 'http://localhost:3000'],
+    origin: [CLIENT_URL],
     credentials: true,
   })
 );
 app.use(express.json());
 app.use(cookieParser());
 
-const client = new MongoClient(process.env.MONGODB_URI);
+// Cache JWKS globally so it doesn't re-fetch on every single request
+const JWKS = createRemoteJWKSet(new URL(`${CLIENT_URL}/api/auth/jwks`));
+
+const client = new MongoClient(process.env.MONGODB_URI, {
+  maxPoolSize: 10,
+  minPoolSize: 2,
+});
 
 export async function connectToMongoDB() {
   try {
@@ -38,7 +45,24 @@ const studioCollection = db.collection('studios');
 const bookingCollection = db.collection('bookings');
 const wishlistCollection = db.collection('wishlist');
 
-// Challenge 1: JWT Verification Middleware (HTTPOnly Cookies + Bearer fallback)
+// Create Indexes once at startup for fast queries & sorting
+async function ensureIndexes() {
+  try {
+    await Promise.all([
+      studioCollection.createIndex({ category: 1 }),
+      studioCollection.createIndex({ rating: -1, createdAt: -1 }),
+      studioCollection.createIndex({ ownerEmail: 1, createdAt: -1 }),
+      bookingCollection.createIndex({ userEmail: 1, createdAt: -1 }),
+      bookingCollection.createIndex({ studioId: 1, date: 1, status: 1 }),
+      wishlistCollection.createIndex({ userEmail: 1, studioId: 1 }),
+    ]);
+  } catch (err) {
+    console.error('Index creation warning:', err);
+  }
+}
+ensureIndexes();
+
+// JWT Verification Middleware
 const verifyToken = async (req, res, next) => {
   try {
     const cookieToken =
@@ -51,15 +75,11 @@ const verifyToken = async (req, res, next) => {
       ? authHeader.split(' ')[1]
       : null;
 
-    const token = cookieToken || bearerToken;
+    const token = bearerToken || cookieToken;
 
     if (!token) {
       return res.status(401).send({ message: 'Unauthorized: No token provided.' });
     }
-
-    const JWKS = createRemoteJWKSet(
-      new URL(`${process.env.CLIENT_URL || 'http://localhost:3000'}/api/auth/jwks`)
-    );
 
     const { payload } = await jwtVerify(token, JWKS);
     req.user = payload;
@@ -69,7 +89,23 @@ const verifyToken = async (req, res, next) => {
   }
 };
 
-// ==================== STUDIOS ROUTES ====================
+// Projection for studio cards (excludes heavy overview text in list views)
+const studioCardProjection = {
+  title: 1,
+  category: 1,
+  hourlyRate: 1,
+  securityDeposit: 1,
+  maxCapacity: 1,
+  location: 1,
+  imageUrl: 1,
+  amenities: 1,
+  rating: 1,
+  reviewsCount: 1,
+  ownerEmail: 1,
+  createdAt: 1,
+};
+
+// STUDIOS ROUTES
 
 app.get('/api/studios', async (req, res) => {
   try {
@@ -86,7 +122,12 @@ app.get('/api/studios', async (req, res) => {
       ];
     }
 
-    const result = await studioCollection.find(query).toArray();
+    const result = await studioCollection
+      .find(query)
+      .project(studioCardProjection)
+      .sort({ createdAt: -1 })
+      .toArray();
+
     res.send(result);
   } catch (error) {
     res.status(500).send({ message: 'Failed to fetch studios.' });
@@ -96,10 +137,12 @@ app.get('/api/studios', async (req, res) => {
 app.get('/api/studios/featured', async (req, res) => {
   try {
     const result = await studioCollection
-      .find()
+      .find({})
+      .project(studioCardProjection)
       .sort({ rating: -1, createdAt: -1 })
       .limit(6)
       .toArray();
+
     res.send(result);
   } catch (error) {
     res.status(500).send({ message: 'Failed to fetch featured studios.' });
@@ -221,24 +264,23 @@ app.delete('/api/studios/:id', verifyToken, async (req, res) => {
   }
 });
 
-// ==================== BOOKINGS ROUTES ====================
+// BOOKINGS ROUTES
 
 app.post('/api/bookings', verifyToken, async (req, res) => {
   try {
     const { studioId, date, startTime, endTime, ...rest } = req.body;
 
     if (!studioId || !date || !startTime || !endTime) {
-      return res.status(400).send({ message: 'Studio ID, date, start time, and end time are required.' });
+      return res
+        .status(400)
+        .send({ message: 'Studio ID, date, start time, and end time are required.' });
     }
 
     const conflictingBooking = await bookingCollection.findOne({
       studioId,
       date,
       status: 'Confirmed',
-      $and: [
-        { startTime: { $lt: endTime } },
-        { endTime: { $gt: startTime } },
-      ],
+      $and: [{ startTime: { $lt: endTime } }, { endTime: { $gt: startTime } }],
     });
 
     if (conflictingBooking) {
@@ -299,7 +341,7 @@ app.patch('/api/bookings/:id/cancel', verifyToken, async (req, res) => {
   }
 });
 
-// ==================== WISHLIST ROUTES ====================
+// WISHLIST ROUTES
 
 app.post('/api/wishlist/toggle', verifyToken, async (req, res) => {
   try {
@@ -332,7 +374,7 @@ app.get('/api/wishlist/:email', verifyToken, async (req, res) => {
   }
 });
 
-// ==================== HEALTH CHECK ====================
+// HEALTH CHECK
 
 app.get('/', (req, res) => {
   res.send({ message: 'StudioSpace Server is running!' });
