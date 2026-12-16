@@ -6,7 +6,7 @@ Built with Node.js, Express.js, and MongoDB, the backend provides reliable data 
 
 ## 🌐 Live API
 
-**Live API URL:** [Add Your Deployed Backend URL Here]
+**Live API URL:** https://studiospace-client-rouge.vercel.app
 
 ## 🔗 Related Repository
 
